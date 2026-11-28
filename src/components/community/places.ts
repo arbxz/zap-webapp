@@ -43,6 +43,15 @@ export const DISTRICT_NAMES: Record<string, string> = {
 /** The 3D map covers the main island only (Rodrigues is 560 km east). */
 const MAIN_ISLAND = { west: 57.2, east: 57.9, south: -20.6, north: -19.9 };
 
+/**
+ * The add-location form saves the district capitalised ("Plainewilhems",
+ * "Blackriver"), while the coordinates and the outage data key it in lower
+ * case with no spaces. Same rule as the form's own lookup.
+ */
+export function districtKey(district: string): string {
+  return district.toLowerCase().replace(/\s+/g, "");
+}
+
 type Coordinates = Record<string, Record<string, [number, number, Precision]>>;
 const COORDINATES = coordinates as unknown as Coordinates;
 
@@ -74,7 +83,8 @@ export function placeSavedLocations(saved: SavedLocation[]): {
   const offMap: SavedLocation[] = [];
 
   for (const location of saved) {
-    const position = COORDINATES[location.district]?.[location.locality];
+    const district = districtKey(location.district);
+    const position = COORDINATES[district]?.[location.locality];
     const [lat, lng, precision] = position ?? [];
     const onMainIsland =
       lat !== undefined &&
@@ -88,7 +98,7 @@ export function placeSavedLocations(saved: SavedLocation[]): {
       continue;
     }
 
-    const id = `${location.district}|${location.locality}`;
+    const id = `${district}|${location.locality}`;
     const existing = byId.get(id);
     if (existing) {
       if (!existing.types.includes(location.type)) {
@@ -98,10 +108,10 @@ export function placeSavedLocations(saved: SavedLocation[]): {
     }
     byId.set(id, {
       id,
-      district: location.district,
+      district,
       locality: location.locality,
       name: displayLocality(location.locality),
-      districtName: DISTRICT_NAMES[location.district] ?? location.district,
+      districtName: DISTRICT_NAMES[district] ?? location.district,
       types: [location.type],
       lat,
       lng,
