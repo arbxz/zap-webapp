@@ -59,6 +59,23 @@ describe("locality coordinates", () => {
 });
 
 describe("placeSavedLocations", () => {
+  it("reads the district the way the add-location form saves it", () => {
+    // The form stores "Plainewilhems", not the "plainewilhems" key the
+    // coordinates and outage data use. Every saved place used to miss.
+    const { places, offMap } = placeSavedLocations([
+      { district: "Plainewilhems", locality: "CUREPIPE", type: "Home" },
+      { district: "plainewilhems", locality: "CUREPIPE", type: "Work" },
+    ]);
+    expect(offMap).toEqual([]);
+    expect(places).toHaveLength(1);
+    expect(places[0]).toMatchObject({
+      id: "plainewilhems|CUREPIPE",
+      district: "plainewilhems",
+      districtName: "Plaines Wilhems",
+      types: ["Home", "Work"],
+    });
+  });
+
   it("places a saved location at its locality", () => {
     const { places, offMap } = placeSavedLocations([
       { district: "plainewilhems", locality: "CUREPIPE", type: "Home" },

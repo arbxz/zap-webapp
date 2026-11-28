@@ -27,7 +27,12 @@ import { useSavedLocations } from "@/lib/browserState";
 
 import type { CommunityScene as SceneHandle } from "./buildScene";
 import type { ScreenPoint } from "./geo";
-import { DISTRICT_NAMES, displayLocality, placeSavedLocations } from "./places";
+import {
+  DISTRICT_NAMES,
+  displayLocality,
+  districtKey,
+  placeSavedLocations,
+} from "./places";
 import { nextOutage, powerStatus, type PowerStatus } from "./power";
 import { hasFastWebGL } from "./webgl";
 
@@ -369,7 +374,7 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
           {offMap
             .map(
               (location) =>
-                `${location.type} in ${displayLocality(location.locality)}, ${DISTRICT_NAMES[location.district] ?? location.district}`,
+                `${location.type} in ${displayLocality(location.locality)}, ${DISTRICT_NAMES[districtKey(location.district)] ?? location.district}`,
             )
             .join("; ")}
           . The map shows the main island only.
