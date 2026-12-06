@@ -1,11 +1,16 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
-import { type ScreenPoint, geoToScene, ndcToScreen } from "./geo";
+import { geoToScene } from "./geo";
+import {
+  createGroundLabels,
+  type GroundLabel,
+  type LabelFonts,
+} from "./groundLabels";
 import { MAURITIUS_OUTLINE } from "./mauritius";
 import { houseShape } from "./places";
 import type { PowerStatus } from "./power";
-import { buildPowerGrid, type PowerGrid } from "./powerLines";
+import { buildPowerGrid, PYLON_HEIGHT, type PowerGrid } from "./powerLines";
 
 // three.js takes plain colours, not CSS variables. INK mirrors the token in
 // globals.css.
@@ -24,8 +29,26 @@ const COAST_SLOPE = 0.35;
 const COAST_WIDTH = 0.5;
 /** Height of the island's flat top; houses stand on it. */
 const LAND_HEIGHT = COAST_SLOPE;
-/** Where the grid pylon stands: inland, between the houses. */
-const GRID_HUB = { lat: -20.25, lng: 57.61 };
+/** How far the pylon stands from the houses' centre, toward the island's. */
+const HUB_OFFSET = 2.5;
+/** Thickness of the dark silhouette round each house, in scene units. */
+const OUTLINE = 0.07;
+/**
+ * A narrow field of view, like a long lens from further back: text lying on
+ * the ground converges less toward the horizon, so it doesn't look italic.
+ */
+const FOV = 24;
+const HALF_FOV = ((FOV / 2) * Math.PI) / 180;
+/** The radius the whole-island view frames on a landscape stage. */
+const ISLAND_RADIUS = 14.5;
+/** Room kept round the houses when framing them: a house plus its label. */
+const FRAME_MARGIN = 3.2;
+/**
+ * Half the height of ground the view spans when the label text is at the
+ * size it was drawn for. Labels scale with the view to keep that size on
+ * screen.
+ */
+const LABEL_VIEW = 6.9;
 const FLOOR_HEIGHT = 1;
 const GABLE_HEIGHT = 0.7;
 const FLAT_ROOF_HEIGHT = 0.15;
@@ -42,8 +65,8 @@ export interface CommunitySceneOptions {
   autoRotate: boolean;
   /** Whether the power pulses move; off for reduced motion. */
   powerMotion: boolean;
-  /** Called after each rendered frame with where each house's label goes. */
-  onFrame: (points: ScreenPoint[]) => void;
+  /** The page's fonts, for the labels painted on the ground. */
+  fonts: LabelFonts;
 }
 
 export interface CommunityScene {
@@ -54,6 +77,8 @@ export interface CommunityScene {
   setPlaces: (places: ScenePlace[]) => void;
   /** Power status for each house, in the same order as the places. */
   setPower: (statuses: PowerStatus[]) => void;
+  /** Text on the ground in front of each house, same order as the places. */
+  setLabels: (labels: GroundLabel[]) => void;
   /** Turn the camera round the island; positive is to the left. */
   turn: (radians: number) => void;
   /** Pause rendering while the scene is off screen. */
@@ -70,6 +95,32 @@ function withEdges(mesh: THREE.Mesh, thresholdAngle = 1): THREE.Group {
   );
   group.add(mesh, edges);
   return group;
+}
+
+const outlineMaterial = new THREE.MeshBasicMaterial({
+  color: INK,
+  side: THREE.BackSide,
+});
+
+/**
+ * A dark silhouette round a mesh: a copy grown by OUTLINE on every side
+ * whose back faces show behind it (the "inverted hull" trick). It thickens
+ * the outside edge, where the thin crease lines alone get lost.
+ */
+function addOutline(mesh: THREE.Mesh) {
+  const geometry = mesh.geometry.clone();
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const centre = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  geometry.translate(-centre.x, -centre.y, -centre.z);
+  geometry.scale(
+    (size.x + OUTLINE * 2) / size.x,
+    (size.y + OUTLINE * 2) / size.y,
+    (size.z + OUTLINE * 2) / size.z,
+  );
+  geometry.translate(centre.x, centre.y, centre.z);
+  mesh.add(new THREE.Mesh(geometry, outlineMaterial));
 }
 
 function roofHeight(place: ScenePlace): number {
@@ -94,6 +145,7 @@ function buildHouse(place: ScenePlace): THREE.Group {
   walls.position.y = h / 2;
   walls.castShadow = true;
   walls.receiveShadow = true;
+  addOutline(walls);
   group.add(withEdges(walls));
 
   const roofMat = new THREE.MeshStandardMaterial({
@@ -115,6 +167,7 @@ function buildHouse(place: ScenePlace): THREE.Group {
     const roof = new THREE.Mesh(geo, roofMat);
     roof.position.y = h;
     roof.castShadow = true;
+    addOutline(roof);
     group.add(withEdges(roof));
   } else {
     const slab = new THREE.Mesh(
@@ -123,6 +176,7 @@ function buildHouse(place: ScenePlace): THREE.Group {
     );
     slab.position.y = h + FLAT_ROOF_HEIGHT / 2;
     slab.castShadow = true;
+    addOutline(slab);
     group.add(withEdges(slab));
   }
 
@@ -139,7 +193,9 @@ function disposeGroup(group: THREE.Object3D) {
       const materials = Array.isArray(object.material)
         ? object.material
         : [object.material];
-      materials.forEach((m: THREE.Material) => m.dispose());
+      materials
+        .filter((m) => m !== outlineMaterial)
+        .forEach((m: THREE.Material) => m.dispose());
     }
   });
 }
@@ -204,7 +260,7 @@ export function createCommunityScene(
   container.appendChild(canvas);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 300);
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 300);
 
   const controls = new OrbitControls(camera, canvas);
   controls.target.set(0, 0, 0);
@@ -219,7 +275,9 @@ export function createCommunityScene(
   const portrait = container.clientWidth < container.clientHeight;
   const polar = portrait ? 0.4 : 0.8;
   camera.position
-    .setFromSpherical(new THREE.Spherical(42, polar, 0))
+    .setFromSpherical(
+      new THREE.Spherical(ISLAND_RADIUS / Math.tan(HALF_FOV), polar, 0),
+    )
     .add(controls.target);
   // Turn around the street only; the tilt stays put.
   controls.minPolarAngle = polar;
@@ -248,31 +306,44 @@ export function createCommunityScene(
   const landMat = new THREE.MeshStandardMaterial({ roughness: 1 });
   scene.add(buildIsland(landMat));
 
-  // Houses and lines are rebuilt whenever the saved places change.
-  const hub = geoToScene(GRID_HUB.lng, GRID_HUB.lat);
-  const hubBase = new THREE.Vector3(hub.x, LAND_HEIGHT, hub.z);
+  // What the camera frames: the saved houses, or the whole island when
+  // there are none. The view eases toward it a little each frame.
+  const goalTarget = new THREE.Vector3();
+  let goalRadius = ISLAND_RADIUS;
+  let goalDistance = ISLAND_RADIUS / Math.tan(HALF_FOV);
+  const fit = () => {
+    const halfV = HALF_FOV;
+    const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+    // Looking from nearly overhead, portrait screens lose less to the tilt.
+    const radius = goalRadius * (portrait ? 0.85 : 1);
+    goalDistance = radius / Math.tan(Math.min(halfV, halfH));
+  };
+
+  // Houses, lines and labels are rebuilt whenever the saved places change.
   let housesGroup = new THREE.Group();
-  let grid: PowerGrid = buildPowerGrid(hubBase, []);
+  let grid: PowerGrid = buildPowerGrid(new THREE.Vector3(), []);
   let centres: THREE.Vector3[] = [];
   let reach: number[] = [];
-  scene.add(housesGroup, grid.group);
+  let roofs: number[] = [];
+  // Things the labels keep clear of: the pylon and the lines near each house.
+  let obstacles: { centre: THREE.Vector3; reach: number; height: number }[] =
+    [];
+  const labels = createGroundLabels(
+    options.fonts,
+    renderer.capabilities.getMaxAnisotropy(),
+    LAND_HEIGHT,
+    MAURITIUS_OUTLINE.map(([lng, lat]) => {
+      const { x, z } = geoToScene(lng, lat);
+      return [x, z];
+    }),
+  );
+  scene.add(housesGroup, grid.group, labels.group);
   let powerMotion = options.powerMotion;
 
   const setPlaces = (places: ScenePlace[]) => {
     scene.remove(housesGroup, grid.group);
     disposeGroup(housesGroup);
     disposeGroup(grid.group);
-
-    housesGroup = new THREE.Group();
-    for (const place of places) housesGroup.add(buildHouse(place));
-    grid = buildPowerGrid(
-      hubBase,
-      places.map((place) => {
-        const { x, z } = geoToScene(place.lng, place.lat);
-        return new THREE.Vector3(x, LAND_HEIGHT + roofHeight(place), z);
-      }),
-    );
-    scene.add(housesGroup, grid.group);
 
     centres = places.map((place) => {
       const { x, z } = geoToScene(place.lng, place.lat);
@@ -283,10 +354,62 @@ export function createCommunityScene(
       const { width, depth } = houseShape(place.id);
       return Math.hypot(width, depth) / 2;
     });
+    roofs = places.map(roofHeight);
+
+    // Frame the houses: their middle, out to the farthest one plus room for
+    // a label. Houses spread wider than the island view get the island view.
+    const middle = new THREE.Vector3();
+    centres.forEach((c) => middle.add(c));
+    if (centres.length) middle.divideScalar(centres.length);
+    const spread = Math.max(0, ...centres.map((c) => c.distanceTo(middle)));
+    const framed = centres.length > 0 && spread + FRAME_MARGIN < ISLAND_RADIUS;
+    goalTarget.set(framed ? middle.x : 0, 0, framed ? middle.z : 0);
+    goalRadius = framed ? spread + FRAME_MARGIN : ISLAND_RADIUS;
+    fit();
+
+    // The pylon stands near the houses, a step toward the island's middle
+    // so it stays on land, and stays in the frame.
+    const inland = new THREE.Vector3(-middle.x, 0, -middle.z);
+    if (inland.length() < 1) inland.set(1, 0, -1);
+    const hub = middle
+      .clone()
+      .addScaledVector(inland.normalize(), HUB_OFFSET)
+      .setY(LAND_HEIGHT);
+
+    obstacles = places.length
+      ? [{ centre: hub, reach: 0.5, height: PYLON_HEIGHT }]
+      : [];
+    // A line leaves each house from the roof toward the pylon. Two points
+    // along its first stretch keep a label from sitting under it.
+    centres.forEach((centre, i) => {
+      const toHub = hub.clone().sub(centre).setY(0);
+      const length = toHub.length();
+      toHub.normalize();
+      for (const step of [1, 2]) {
+        const along = reach[i] + step * 1.2;
+        if (along >= length) break;
+        obstacles.push({
+          centre: centre.clone().addScaledVector(toHub, along),
+          reach: 0.6,
+          height: roofs[i],
+        });
+      }
+    });
+
+    housesGroup = new THREE.Group();
+    for (const place of places) housesGroup.add(buildHouse(place));
+    grid = buildPowerGrid(
+      hub,
+      places.map((place, i) =>
+        centres[i].clone().setY(LAND_HEIGHT + roofHeight(place)),
+      ),
+    );
+    scene.add(housesGroup, grid.group);
   };
 
   const setDark = (dark: boolean) => {
     landMat.color.set(dark ? LAND.dark : LAND.light);
+    labels.setHalo(dark ? LAND.dark : LAND.light);
   };
   setDark(options.dark);
 
@@ -298,10 +421,9 @@ export function createCommunityScene(
     if (!width || !height) return;
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
-    // Narrow screens zoom out so the whole island still fits. Portrait
-    // screens look from nearly overhead, so they need less room.
-    camera.zoom = Math.min(1, camera.aspect / (camera.aspect < 1 ? 0.85 : 1.1));
     camera.updateProjectionMatrix();
+    // Narrow screens move the camera back so the frame still fits.
+    fit();
   };
   resize();
   const resizeObserver = new ResizeObserver(resize);
@@ -315,27 +437,46 @@ export function createCommunityScene(
     controls.update();
   };
 
-  const projected = new THREE.Vector3();
+  const offset = new THREE.Vector3();
   const towardCamera = new THREE.Vector3();
   const render = (time: number) => {
+    // Ease the view toward its frame; reduced motion jumps straight there.
+    const ease = powerMotion ? 0.08 : 1;
+    offset.copy(camera.position).sub(controls.target);
+    const distance = offset.length();
+    controls.target.lerp(goalTarget, ease);
+    camera.position
+      .copy(controls.target)
+      .addScaledVector(
+        offset.normalize(),
+        distance + (goalDistance - distance) * ease,
+      );
+
     grid.update(time / 1000, powerMotion);
     controls.update();
-    renderer.render(scene, camera);
-    // Each label hangs below the house: its base, on the side nearest the
-    // camera, so it reads as "under" the model whichever way the view turns.
+
+    // Each label lies on the ground in front of its house, on the side
+    // nearest the camera, whichever way the view turns.
     towardCamera.copy(camera.position).sub(controls.target).setY(0).normalize();
-    options.onFrame(
-      centres.map((centre, i) =>
-        ndcToScreen(
-          projected
-            .copy(centre)
-            .addScaledVector(towardCamera, reach[i])
-            .project(camera),
-          width,
-          height,
-        ),
-      ),
-    );
+    labels.update({
+      centres,
+      reach,
+      // A house of height h, seen from `polar` off vertical, hides the
+      // ground up to h * tan(polar) behind it.
+      hides: roofs.map((h) => h * Math.tan(polar)),
+      obstacles: obstacles.map(({ centre, reach, height }) => ({
+        centre,
+        reach,
+        hides: height * Math.tan(polar),
+      })),
+      toward: towardCamera,
+      scale:
+        (camera.position.distanceTo(controls.target) * Math.tan(HALF_FOV)) /
+        LABEL_VIEW,
+      now: time,
+      fade: powerMotion,
+    });
+    renderer.render(scene, camera);
   };
 
   let running = false;
@@ -356,12 +497,14 @@ export function createCommunityScene(
     },
     setPlaces,
     setPower: (statuses) => statuses.forEach((s, i) => grid.setStatus(i, s)),
+    setLabels: labels.set,
     turn,
     setRunning,
     dispose: () => {
       setRunning(false);
       resizeObserver.disconnect();
       controls.dispose();
+      labels.dispose();
       disposeGroup(scene);
       renderer.dispose();
       canvas.remove();
