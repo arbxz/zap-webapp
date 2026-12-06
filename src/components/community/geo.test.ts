@@ -4,7 +4,6 @@ import {
   KM_PER_UNIT,
   geoToScene,
   isInsidePolygon,
-  ndcToScreen,
 } from "@/components/community/geo";
 
 describe("geoToScene", () => {
@@ -36,28 +35,5 @@ describe("isInsidePolygon", () => {
     expect(isInsidePolygon([2, 2], square)).toBe(true);
     expect(isInsidePolygon([5, 2], square)).toBe(false);
     expect(isInsidePolygon([2, -1], square)).toBe(false);
-  });
-});
-
-describe("ndcToScreen", () => {
-  it("maps the centre and corners", () => {
-    expect(ndcToScreen({ x: 0, y: 0, z: 0 }, 800, 400)).toEqual({
-      x: 400,
-      y: 200,
-      visible: true,
-    });
-    expect(ndcToScreen({ x: -1, y: 1, z: 0 }, 800, 400)).toMatchObject({
-      x: 0,
-      y: 0,
-    });
-    expect(ndcToScreen({ x: 1, y: -1, z: 0 }, 800, 400)).toMatchObject({
-      x: 800,
-      y: 400,
-    });
-  });
-
-  it("hides points behind the camera or off screen", () => {
-    expect(ndcToScreen({ x: 0, y: 0, z: 1.2 }, 800, 400).visible).toBe(false);
-    expect(ndcToScreen({ x: 1.5, y: 0, z: 0 }, 800, 400).visible).toBe(false);
   });
 });

@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import { useSavedLocations } from "@/lib/browserState";
 
 import type { CommunityScene as SceneHandle } from "./buildScene";
-import type { ScreenPoint } from "./geo";
+import type { GroundLabel, LabelFonts, LabelLine } from "./groundLabels";
 import {
   DISTRICT_NAMES,
   displayLocality,
@@ -68,13 +68,22 @@ const dayFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Indian/Mauritius",
 });
 
-/** Gap kept between labels that would otherwise overlap, in pixels. */
-const LABEL_GAP = 4;
+/** The words painted on the ground for a place's power. */
+function powerWords(status: PowerStatus): LabelLine {
+  if (status.state === "on") return { text: "Power on", tone: "on" };
+  if (status.state === "off") {
+    return {
+      text: `Power off until ${timeFormat.format(status.until)}`,
+      tone: "off",
+    };
+  }
+  return { text: "Power status unknown", tone: "muted" };
+}
 
 function PowerLine({ status }: { status: PowerStatus }) {
   if (status.state === "on") {
     return (
-      <p className="flex items-center justify-center gap-1 text-xs font-bold text-success-text sm:justify-start">
+      <p className="flex items-center gap-1 text-xs font-bold text-success-text">
         <Zap aria-hidden="true" className="size-3.5" />
         Power on
       </p>
@@ -82,18 +91,31 @@ function PowerLine({ status }: { status: PowerStatus }) {
   }
   if (status.state === "off") {
     return (
-      <p className="flex items-center justify-center gap-1 text-xs font-bold text-danger-text sm:justify-start">
+      <p className="flex items-center gap-1 text-xs font-bold text-danger-text">
         <ZapOff aria-hidden="true" className="size-3.5" />
         Power off until {timeFormat.format(status.until)}
       </p>
     );
   }
   return (
-    <p className="flex items-center justify-center gap-1 text-xs text-window-muted sm:justify-start">
+    <p className="flex items-center gap-1 text-xs text-window-muted">
       <CircleHelp aria-hidden="true" className="size-3.5" />
       Power status unknown
     </p>
   );
+}
+
+/**
+ * The labels are drawn on a canvas, which needs real font family names, not
+ * Tailwind classes. A throwaway `font-mono` element resolves the mono one.
+ */
+function pageFonts(stage: HTMLElement): LabelFonts {
+  const probe = document.createElement("span");
+  probe.className = "font-mono";
+  stage.appendChild(probe);
+  const mono = getComputedStyle(probe).fontFamily;
+  probe.remove();
+  return { sans: getComputedStyle(stage).fontFamily, mono };
 }
 
 /** One button press turns the view 22.5 degrees. */
@@ -108,7 +130,6 @@ interface CommunitySceneProps {
 
 export default function CommunityScene({ outages }: CommunitySceneProps) {
   const stageRef = useRef<HTMLDivElement>(null);
-  const labelRefs = useRef<(HTMLLIElement | null)[]>([]);
   const sceneRef = useRef<SceneHandle | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [spinning, setSpinning] = useState(false);
@@ -152,47 +173,6 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
     if (!stage) return;
     let cancelled = false;
 
-    const placeLabels = (points: ScreenPoint[]) => {
-      // Top to bottom, each label moves down until it clears the ones
-      // already placed, so two saved places close together stay readable.
-      const placed: {
-        left: number;
-        right: number;
-        top: number;
-        bottom: number;
-      }[] = [];
-      points
-        .map((point, i) => ({ point, label: labelRefs.current[i] }))
-        .sort((a, b) => a.point.y - b.point.y)
-        .forEach(({ point, label }) => {
-          if (!label) return;
-          const width = label.offsetWidth;
-          const height = label.offsetHeight;
-          // Keep the whole label inside the stage, even for a house at the edge.
-          const half = width / 2;
-          const x = Math.min(Math.max(point.x, half), stage.clientWidth - half);
-          let y = point.y + 8;
-          for (const other of placed) {
-            const overlaps =
-              x - half < other.right + LABEL_GAP &&
-              x + half > other.left - LABEL_GAP &&
-              y < other.bottom + LABEL_GAP &&
-              y + height > other.top - LABEL_GAP;
-            if (overlaps) y = other.bottom + LABEL_GAP;
-          }
-          // No lower than the stage's bottom edge.
-          y = Math.min(y, stage.clientHeight - height);
-          placed.push({
-            left: x - half,
-            right: x + half,
-            top: y,
-            bottom: y + height,
-          });
-          label.style.transform = `translate(${x}px, ${y}px) translateX(-50%)`;
-          label.style.opacity = point.visible ? "1" : "0";
-        });
-    };
-
     // three.js (and the WebGL context) load only once the stage is within
     // 300px of the viewport, so a page that shows the map below the fold
     // doesn't pay for it on first load. After that the same observer pauses
@@ -215,7 +195,7 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
             dark: false,
             autoRotate: false,
             powerMotion: false,
-            onFrame: placeLabels,
+            fonts: pageFonts(stage),
           });
           // The map may have scrolled away while three.js was loading.
           sceneRef.current.setRunning(visible);
@@ -266,6 +246,36 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
     if (power) sceneRef.current?.setPower(power.map((p) => p.status));
   }, [power, places, status]);
 
+  // The same facts as the list below, shortened to fit on the ground.
+  const groundLabels = useMemo<GroundLabel[]>(
+    () =>
+      places.map((place, i) => {
+        const lines: LabelLine[] = [
+          { text: place.types.join(" · "), tone: "title" },
+          { text: `${place.name}, ${place.districtName}`, tone: "body" },
+        ];
+        if (power) {
+          lines.push(powerWords(power[i].status));
+          const next = power[i].next;
+          if (next) {
+            lines.push({
+              text: `Next outage ${dayFormat.format(next.from)}, ${timeFormat.format(next.from)}`,
+              tone: "muted",
+            });
+          }
+        }
+        if (place.precision === "district") {
+          lines.push({ text: "Approximate position", tone: "muted" });
+        }
+        return { id: place.id, lines };
+      }),
+    [places, power],
+  );
+
+  useEffect(() => {
+    sceneRef.current?.setLabels(groundLabels);
+  }, [groundLabels, status]);
+
   const failed = status === "failed";
 
   return (
@@ -312,27 +322,21 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
           </div>
         )}
 
+        {/* The map paints these on the ground, out of reach of screen
+            readers, so the list stays in the page for them. Without a GPU
+            it's the visible fallback. */}
         <ul
           aria-label="Your saved places"
-          className={cn(
-            failed
-              ? "grid gap-2 p-4 sm:grid-cols-2 lg:grid-cols-3"
-              : "pointer-events-none absolute inset-0",
-          )}
+          className={
+            failed ? "grid gap-2 p-4 sm:grid-cols-2 lg:grid-cols-3" : "sr-only"
+          }
         >
           {places.map((place, i) => {
             const next = power?.[i].next;
             return (
               <li
                 key={place.id}
-                ref={(node) => {
-                  labelRefs.current[i] = node;
-                }}
-                className={cn(
-                  "border border-window-border bg-window px-2 py-1 text-window-fg",
-                  !failed &&
-                    "absolute top-0 left-0 w-max max-w-[8.5rem] text-center opacity-0 shadow-xs will-change-transform sm:max-w-none sm:text-left sm:whitespace-nowrap",
-                )}
+                className="border border-window-border bg-window px-2 py-1 text-window-fg"
               >
                 <p className="font-mono text-xs font-bold uppercase">
                   {place.types.join(" · ")}
@@ -344,13 +348,7 @@ export default function CommunityScene({ outages }: CommunitySceneProps) {
                   </span>
                 </p>
                 {power && <PowerLine status={power[i].status} />}
-                {/* Phones keep labels short; the rest stays readable by screen readers. */}
-                <div
-                  className={cn(
-                    "text-xs text-window-muted",
-                    !failed && "sr-only sm:not-sr-only",
-                  )}
-                >
+                <div className="text-xs text-window-muted">
                   {power && (
                     <p>
                       {next

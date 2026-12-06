@@ -12,7 +12,7 @@ const LIME = "#def861";
 const CUT = "#e25112";
 const UNKNOWN = "#8a8a92";
 
-const PYLON_HEIGHT = 3;
+export const PYLON_HEIGHT = 3;
 const PULSES_PER_LINE = 3;
 /** Trips along a line per second. */
 const PULSE_SPEED = 0.3;

@@ -1,5 +1,5 @@
 // Map maths shared by the scene and its tests: projecting longitude and
-// latitude into scene units, point-in-polygon, and screen projection.
+// latitude into scene units, and point-in-polygon.
 
 /** Roughly the middle of the main island; it becomes the scene's origin. */
 const ORIGIN = { lat: -20.25, lng: 57.55 };
@@ -34,26 +34,4 @@ export function isInsidePolygon(
     }
   }
   return inside;
-}
-
-export interface ScreenPoint {
-  x: number;
-  y: number;
-  visible: boolean;
-}
-
-/**
- * Normalised device coordinates (-1..1, z < 1 in front of the camera) to
- * pixels inside a box of the given size, origin top left.
- */
-export function ndcToScreen(
-  ndc: { x: number; y: number; z: number },
-  width: number,
-  height: number,
-): ScreenPoint {
-  const x = ((ndc.x + 1) / 2) * width;
-  const y = ((1 - ndc.y) / 2) * height;
-  const visible =
-    ndc.z > -1 && ndc.z < 1 && x >= 0 && x <= width && y >= 0 && y <= height;
-  return { x, y, visible };
 }
