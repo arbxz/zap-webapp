@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import { geoToScene } from "./geo";
+import { placeHub, spaceHouses } from "./houseLayout";
 import {
   createGroundLabels,
   type GroundLabel,
@@ -29,8 +30,8 @@ const COAST_SLOPE = 0.35;
 const COAST_WIDTH = 0.5;
 /** Height of the island's flat top; houses stand on it. */
 const LAND_HEIGHT = COAST_SLOPE;
-/** How far the pylon stands from the houses' centre, toward the island's. */
-const HUB_OFFSET = 2.5;
+/** How far the pylon and its lines keep from a house at full size. */
+const LINE_CLEARANCE = 1;
 /** Thickness of the dark silhouette round each house, in scene units. */
 const OUTLINE = 0.07;
 /**
@@ -131,7 +132,12 @@ function roofHeight(place: ScenePlace): number {
   );
 }
 
-function buildHouse(place: ScenePlace): THREE.Group {
+/** A house at `position`, grown or shrunk by `scale` (see spaceHouses). */
+function buildHouse(
+  place: ScenePlace,
+  position: THREE.Vector3,
+  scale: number,
+): THREE.Group {
   const group = new THREE.Group();
   const house = houseShape(place.id);
   const { width: w, depth: d } = house;
@@ -180,8 +186,8 @@ function buildHouse(place: ScenePlace): THREE.Group {
     group.add(withEdges(slab));
   }
 
-  const { x, z } = geoToScene(place.lng, place.lat);
-  group.position.set(x, LAND_HEIGHT, z);
+  group.position.copy(position).setY(LAND_HEIGHT);
+  group.scale.setScalar(scale);
   return group;
 }
 
@@ -328,14 +334,15 @@ export function createCommunityScene(
   // Things the labels keep clear of: the pylon and the lines near each house.
   let obstacles: { centre: THREE.Vector3; reach: number; height: number }[] =
     [];
+  const land: [number, number][] = MAURITIUS_OUTLINE.map(([lng, lat]) => {
+    const { x, z } = geoToScene(lng, lat);
+    return [x, z];
+  });
   const labels = createGroundLabels(
     options.fonts,
     renderer.capabilities.getMaxAnisotropy(),
     LAND_HEIGHT,
-    MAURITIUS_OUTLINE.map(([lng, lat]) => {
-      const { x, z } = geoToScene(lng, lat);
-      return [x, z];
-    }),
+    land,
   );
   scene.add(housesGroup, grid.group, labels.group);
   let powerMotion = options.powerMotion;
@@ -345,16 +352,23 @@ export function createCommunityScene(
     disposeGroup(housesGroup);
     disposeGroup(grid.group);
 
-    centres = places.map((place) => {
-      const { x, z } = geoToScene(place.lng, place.lat);
-      return new THREE.Vector3(x, LAND_HEIGHT, z);
-    });
-    // Half the footprint's diagonal: how far from the centre a label sits.
-    reach = places.map((place) => {
+    // Places close together get smaller houses, nudged apart if they'd
+    // still touch, so every house stands on its own.
+    const fullReach = places.map((place) => {
       const { width, depth } = houseShape(place.id);
       return Math.hypot(width, depth) / 2;
     });
-    roofs = places.map(roofHeight);
+    const spaced = spaceHouses(
+      places.map((place) => geoToScene(place.lng, place.lat)),
+      fullReach,
+    );
+    const size = spaced.scale;
+    centres = spaced.positions.map(
+      ({ x, z }) => new THREE.Vector3(x, LAND_HEIGHT, z),
+    );
+    // Half the footprint's diagonal: how far from the centre a label sits.
+    reach = fullReach.map((r) => r * size);
+    roofs = places.map((place) => roofHeight(place) * size);
 
     // Frame the houses: their middle, out to the farthest one plus room for
     // a label. Houses spread wider than the island view get the island view.
@@ -362,22 +376,20 @@ export function createCommunityScene(
     centres.forEach((c) => middle.add(c));
     if (centres.length) middle.divideScalar(centres.length);
     const spread = Math.max(0, ...centres.map((c) => c.distanceTo(middle)));
-    const framed = centres.length > 0 && spread + FRAME_MARGIN < ISLAND_RADIUS;
+    // Smaller houses need less room round them; the labels keep enough.
+    const margin = FRAME_MARGIN * Math.max(size, 0.7);
+    const framed = centres.length > 0 && spread + margin < ISLAND_RADIUS;
     goalTarget.set(framed ? middle.x : 0, 0, framed ? middle.z : 0);
-    goalRadius = framed ? spread + FRAME_MARGIN : ISLAND_RADIUS;
+    goalRadius = framed ? spread + margin : ISLAND_RADIUS;
     fit();
 
-    // The pylon stands near the houses, a step toward the island's middle
-    // so it stays on land, and stays in the frame.
-    const inland = new THREE.Vector3(-middle.x, 0, -middle.z);
-    if (inland.length() < 1) inland.set(1, 0, -1);
-    const hub = middle
-      .clone()
-      .addScaledVector(inland.normalize(), HUB_OFFSET)
-      .setY(LAND_HEIGHT);
+    // The pylon stands on land, clear of the houses, where no line passes
+    // over another house.
+    const hubPoint = placeHub(centres, reach, LINE_CLEARANCE * size, land);
+    const hub = new THREE.Vector3(hubPoint.x, LAND_HEIGHT, hubPoint.z);
 
     obstacles = places.length
-      ? [{ centre: hub, reach: 0.5, height: PYLON_HEIGHT }]
+      ? [{ centre: hub, reach: 0.5 * size, height: PYLON_HEIGHT * size }]
       : [];
     // A line leaves each house from the roof toward the pylon. Two points
     // along its first stretch keep a label from sitting under it.
@@ -386,23 +398,24 @@ export function createCommunityScene(
       const length = toHub.length();
       toHub.normalize();
       for (const step of [1, 2]) {
-        const along = reach[i] + step * 1.2;
+        const along = reach[i] + step * 1.2 * size;
         if (along >= length) break;
         obstacles.push({
           centre: centre.clone().addScaledVector(toHub, along),
-          reach: 0.6,
+          reach: 0.6 * size,
           height: roofs[i],
         });
       }
     });
 
     housesGroup = new THREE.Group();
-    for (const place of places) housesGroup.add(buildHouse(place));
+    places.forEach((place, i) =>
+      housesGroup.add(buildHouse(place, centres[i], size)),
+    );
     grid = buildPowerGrid(
       hub,
-      places.map((place, i) =>
-        centres[i].clone().setY(LAND_HEIGHT + roofHeight(place)),
-      ),
+      centres.map((centre, i) => centre.clone().setY(LAND_HEIGHT + roofs[i])),
+      size,
     );
     scene.add(housesGroup, grid.group);
   };
