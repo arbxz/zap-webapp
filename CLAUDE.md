@@ -14,7 +14,7 @@ and interaction rules. The stack to pass it is `nextjs` (or `shadcn` for the pri
 
 - `pnpm install` points git at `.githooks/`. The pre-push hook runs typecheck, lint, tests and build, and
   on a push to main it checks that the version in `package.json` went up (`scripts/check-version.mjs`).
-- CI (`.github/workflows/ci.yml`) runs the same checks on every push and PR, plus Lighthouse.
+- CI (`.github/workflows/ci.yml`) runs the same checks, plus Lighthouse, only when a version tag is pushed.
 - `pnpm test` runs Vitest (jsdom). Tests sit next to the code as `*.test.ts(x)`.
 - `pnpm lighthouse` builds nothing itself: run `pnpm build` first. It serves the build with `pnpm start --port 3100`
   and checks `/` and `/dashboard` against the budgets in `lighthouserc.json`.
